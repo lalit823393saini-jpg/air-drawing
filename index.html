@@ -2,51 +2,211 @@
 <html lang="hi">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Air Drawing</title>
 <style>
-  body { font-family: system-ui, sans-serif; background: #10151c; color: #eef; text-align: center; margin: 0; padding: 12px; }
-  #stage { position: relative; max-width: 800px; margin: auto; }
-  video { width: 100%; display: block; border-radius: 14px; transform: scaleX(-1); background: #000; }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  button, input { font-size: 16px; margin: 6px; vertical-align: middle; }
-  button { padding: 10px 16px; border: 0; border-radius: 10px; background: #3478f6; color: #fff; cursor: pointer; }
-  button:disabled { opacity: .4; }
+  :root { --board: #14201c; --panel: rgba(16, 26, 23, .88); --line: rgba(242, 239, 228, .18); --chalk: #f2efe4; --accent: #ffd84d; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 16px/1.4 system-ui, sans-serif; background: var(--board); color: var(--chalk); overflow: hidden; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  #stage { position: fixed; inset: 0; }
+  video, canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  video { transform: scaleX(-1); transition: opacity .25s; }
+  .board video { opacity: 0; }
+  #cursor { pointer-events: none; }
+
+  #pill { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 14px; display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; }
+  #dot { width: 12px; height: 12px; border-radius: 50%; background: #7d8a85; }
+  .drawing #dot { background: var(--ink, var(--accent)); }
+  #info { position: fixed; top: 70px; left: 14px; margin: 0; padding: 6px 12px; font-size: 13px; background: var(--panel); border-radius: 8px; }
+
+  #tools { position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    width: max-content; max-width: calc(100% - 20px); display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px 16px;
+    padding: 12px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; }
+  .group { display: flex; align-items: center; gap: 8px; }
+  .swatch { width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 3px solid transparent; background: var(--c); background-clip: padding-box; }
+  .swatch[aria-pressed="true"] { border-color: var(--chalk); }
+  #color { width: 38px; height: 34px; padding: 0; border: 0; background: none; cursor: pointer; }
+  #size { width: 110px; accent-color: var(--accent); }
+  .btn { min-height: 42px; padding: 8px 14px; background: transparent; border: 1px solid var(--line); border-radius: 10px; }
+  .btn:hover { background: rgba(242, 239, 228, .1); }
+  .btn:disabled { opacity: .35; cursor: default; }
+  .btn[aria-pressed="true"], .main { background: var(--accent); color: #1c1a10; border-color: var(--accent); font-weight: 600; }
+  .main:hover { background: #ffe27a; }
+
+  #intro { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--board); overflow: auto; }
+  #intro > div { width: min(440px, 100%); }
+  h1 { font-size: clamp(40px, 11vw, 64px); line-height: 1; margin: 0 0 14px; letter-spacing: -.02em; }
+  #intro ul { list-style: none; padding: 0; margin: 24px 0; border-top: 1px solid var(--line); }
+  #intro li { display: flex; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  #intro li span { font-size: 30px; }
+  #start { width: 100%; min-height: 54px; font-size: 18px; }
+  #msg { min-height: 1.4em; margin: 14px 0 0; }
+
+  @media (max-width: 560px) {
+    #tools { gap: 8px 10px; padding: 10px; }
+    .swatch { width: 30px; height: 30px; }
+    .btn { padding: 8px 11px; font-size: 15px; }
+    #size { width: 80px; }
+  }
 </style>
 </head>
 <body>
-  <h2>Air Drawing</h2>
   <div id="stage">
     <video id="video" autoplay playsinline muted></video>
     <canvas id="draw"></canvas>
     <canvas id="cursor"></canvas>
   </div>
-  <p id="status">Camera shuru karo</p>
-  <button id="start">Camera On</button>
-  <input type="color" id="color" value="#00ff99" aria-label="Rang">
-  <input type="range" id="size" min="2" max="30" value="8" aria-label="Motai">
-  <button id="clear">Saaf karo</button>
-  <button id="save">Photo save</button>
-  <p><label><input type="checkbox" id="always"> Easy mode: haath dikhte hi draw karo</label></p>
+
+  <div id="ui" hidden>
+    <button id="pill" title="Details dekhne ke liye dabao">
+      <i id="dot"></i><span id="status">1 ungli dikhao</span>
+    </button>
+    <p id="info" hidden></p>
+
+    <div id="tools">
+      <div class="group" id="swatches">
+        <input type="color" id="color" value="#ff5fa2" aria-label="Apna rang chuno">
+      </div>
+      <input type="range" id="size" min="2" max="40" value="8" aria-label="Line ki motai">
+      <div class="group">
+        <button class="btn" id="eraser" aria-pressed="false">Eraser</button>
+        <button class="btn" id="undo" disabled>Undo</button>
+        <button class="btn" id="clear">Saaf</button>
+      </div>
+      <div class="group">
+        <button class="btn" id="board" aria-pressed="false">Board</button>
+        <button class="btn main" id="save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="intro">
+    <div>
+      <h1>Air Drawing</h1>
+      <p>Hawa mein ungli ghumao, screen par drawing banegi.</p>
+      <ul>
+        <li><span>☝️</span> 1 ungli: drawing chalu</li>
+        <li><span>✊</span> Mutthi: drawing band</li>
+        <li><span>💡</span> Roshni saamne se, haath 40-70 cm door</li>
+      </ul>
+      <button class="btn main" id="start">Camera shuru karo</button>
+      <p id="msg" role="status"></p>
+    </div>
+  </div>
 
 <script type="module">
 import { HandLandmarker, FilesetResolver } from
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
+// ===== Setting =====
+const STEADY = 0.006;   // badhao = ruki ungli zyada sthir
+const MIN_CUTOFF = 1.0; // kam = zyada smooth, par thodi der se
+const SPEED = 15;       // zyada = tez ungli ke saath turant
+const START_MS = 60;    // 1 ungli itni der dikhe to start
+const STOP_MS = 130;    // mutthi itni der dikhe to band
+const LOST_MS = 400;    // haath itni der gayab ho to bhi line nahi tootegi
+const COLORS = ["#f2efe4", "#ffd84d", "#ff7a59", "#6fd3ff", "#7ee08a"];
+
 const $ = id => document.getElementById(id);
 const video = $("video"), draw = $("draw"), cursor = $("cursor");
 const dctx = draw.getContext("2d"), cctx = cursor.getContext("2d");
 
-const LOST_MS = 300;    // itni der haath gayab ho to bhi line nahi tootegi
-const START_FRAMES = 2; // drawing shuru hone ke liye
-const STOP_FRAMES = 4;  // drawing rukne ke liye
-
-let hands, engine = "GPU", lastTime = -1;
-let pos = null, mid = null, lastSeen = 0;
-let drawing = false, votes = 0;
+let hands, engine = "GPU", lastTime = -1, lastSeen = 0;
+let drawing = false, startSince = 0, stopSince = 0, doubtSince = 0;
+let pending = [], pen = null, mid = null, freshLine = true;
+let index = null, others = null, filter = null;
 let fps = 0, fpsCount = 0, fpsStart = performance.now();
+let color = COLORS[1], erasing = false, history = [];
 
-async function createHands(files, delegate) {
+// ===== Toolbar =====
+function setColor(c) {
+  color = c;
+  document.body.style.setProperty("--ink", c);
+  document.querySelectorAll(".swatch").forEach(s =>
+    s.setAttribute("aria-pressed", s.dataset.c === c));
+  setEraser(false);
+}
+function setEraser(on) {
+  erasing = on;
+  $("eraser").setAttribute("aria-pressed", on);
+}
+COLORS.forEach((c, n) => {
+  const b = document.createElement("button");
+  b.className = "swatch";
+  b.dataset.c = c;
+  b.style.setProperty("--c", c);
+  b.setAttribute("aria-label", "Rang " + (n + 1));
+  b.onclick = () => setColor(c);
+  $("swatches").insertBefore(b, $("color"));
+});
+setColor(color);
+$("color").oninput = e => setColor(e.target.value);
+$("eraser").onclick = () => setEraser(!erasing);
+$("pill").onclick = () => { $("info").hidden = !$("info").hidden; };
+$("board").onclick = () => {
+  const on = $("stage").classList.toggle("board");
+  $("board").setAttribute("aria-pressed", on);
+};
+
+function copyCanvas() {
+  const c = document.createElement("canvas");
+  c.width = draw.width; c.height = draw.height;
+  c.getContext("2d").drawImage(draw, 0, 0);
+  return c;
+}
+function remember() {
+  history.push(copyCanvas());
+  if (history.length > 15) history.shift();
+  $("undo").disabled = false;
+}
+function breakLine() { pending = []; pen = mid = null; freshLine = true; }
+
+$("undo").onclick = () => {
+  const old = history.pop();
+  if (!old) return;
+  breakLine();
+  dctx.clearRect(0, 0, draw.width, draw.height);
+  dctx.drawImage(old, 0, 0, draw.width, draw.height);
+  $("undo").disabled = !history.length;
+};
+$("clear").onclick = () => {
+  remember();
+  breakLine();
+  dctx.clearRect(0, 0, draw.width, draw.height);
+};
+$("save").onclick = () => {
+  const out = document.createElement("canvas");
+  out.width = draw.width; out.height = draw.height;
+  const c = out.getContext("2d");
+  c.fillStyle = "#14201c";
+  c.fillRect(0, 0, out.width, out.height);
+  c.drawImage(draw, 0, 0);
+  const a = document.createElement("a");
+  a.href = out.toDataURL("image/png");
+  a.download = "air-drawing.png";
+  a.click();
+};
+
+// ===== Camera aur model =====
+function fitCanvas() {
+  if (!video.videoWidth) return;
+  if (draw.width === video.videoWidth && draw.height === video.videoHeight) return;
+  const old = copyCanvas();
+  draw.width = cursor.width = video.videoWidth;
+  draw.height = cursor.height = video.videoHeight;
+  dctx.drawImage(old, 0, 0, draw.width, draw.height);
+  breakLine();
+  filter = null;
+}
+video.addEventListener("resize", fitCanvas);
+
+function createHands(files, delegate) {
   return HandLandmarker.createFromOptions(files, {
     baseOptions: {
       modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
@@ -56,14 +216,14 @@ async function createHands(files, delegate) {
     numHands: 1,
     minHandDetectionConfidence: 0.4,
     minHandPresenceConfidence: 0.4,
-    minTrackingConfidence: 0.4
+    minTrackingConfidence: 0.3
   });
 }
 
 $("start").onclick = async () => {
   $("start").disabled = true;
   try {
-    $("status").textContent = "Load ho raha hai...";
+    $("msg").textContent = "Camera ki permission do...";
     video.srcObject = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: "user",
@@ -72,9 +232,8 @@ $("start").onclick = async () => {
       }
     });
     await video.play();
-    draw.width = cursor.width = video.videoWidth;
-    draw.height = cursor.height = video.videoHeight;
-
+    fitCanvas();
+    $("msg").textContent = "Haath pehchanne wala model load ho raha hai...";
     const files = await FilesetResolver.forVisionTasks(
       "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
     try {
@@ -83,9 +242,13 @@ $("start").onclick = async () => {
       engine = "CPU";
       hands = await createHands(files, "CPU");
     }
+    $("intro").hidden = true;
+    $("ui").hidden = false;
     loop();
   } catch (e) {
-    $("status").textContent = "Error: " + e.message;
+    $("msg").textContent = e.name === "NotAllowedError"
+      ? "Camera ki permission band hai. Browser ki site settings mein Allow karo."
+      : "Error: " + e.message;
     $("start").disabled = false;
   }
 };
@@ -96,7 +259,6 @@ function loop() {
     const now = performance.now();
     const r = hands.detectForVideo(video, now);
     handle(r.landmarks[0], r.worldLandmarks[0], now);
-
     fpsCount++;
     if (now - fpsStart > 1000) {
       fps = Math.round(fpsCount * 1000 / (now - fpsStart));
@@ -106,19 +268,64 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
+// ===== Ungli ka ishara aur smoothing =====
 const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-
-// 1 = ungli bilkul seedhi, kam = mudi hui (3D mein, isliye angle se fark kam)
-function straight(w, base) {
-  const path = d3(w[base], w[base + 1]) + d3(w[base + 1], w[base + 2]) +
-               d3(w[base + 2], w[base + 3]);
-  return d3(w[base], w[base + 3]) / path;
+function straight(w, b) {
+  return d3(w[b], w[b + 3]) /
+    (d3(w[b], w[b + 1]) + d3(w[b + 1], w[b + 2]) + d3(w[b + 2], w[b + 3]));
 }
 
-function resetLine() { pos = null; mid = null; }
+const alpha = (cutoff, dt) => 1 / (1 + 1 / (2 * Math.PI * cutoff * dt));
+function smooth(raw, now) {
+  if (!filter) {
+    filter = { x: raw.x, y: raw.y, rx: raw.x, ry: raw.y, vx: 0, vy: 0, t: now };
+    return { x: raw.x, y: raw.y };
+  }
+  const f = filter, dt = Math.max((now - f.t) / 1000, 0.001);
+  const av = alpha(1, dt);
+  f.vx += av * ((raw.x - f.rx) / dt - f.vx);
+  f.vy += av * ((raw.y - f.ry) / dt - f.vy);
+  const a = alpha(MIN_CUTOFF + SPEED * Math.hypot(f.vx, f.vy) / draw.width, dt);
+  f.x += a * (raw.x - f.x);
+  f.y += a * (raw.y - f.y);
+  f.rx = raw.x; f.ry = raw.y; f.t = now;
+  return { x: f.x, y: f.y };
+}
 
-function setStatus(text) {
-  $("status").textContent = `${text} | ${fps} FPS (${engine})`;
+const lineWidth = () => +$("size").value * (erasing ? 3 : 1);
+
+function addPoint(p) {
+  if (!pen) { pen = p; mid = p; freshLine = true; return; }
+  const d = Math.hypot(p.x - pen.x, p.y - pen.y);
+  const gap = STEADY * draw.width;
+  if (d <= gap) return;
+  if (freshLine) { remember(); freshLine = false; }
+  const k = (d - gap) / d;
+  const next = { x: pen.x + (p.x - pen.x) * k, y: pen.y + (p.y - pen.y) * k };
+  const newMid = { x: (pen.x + next.x) / 2, y: (pen.y + next.y) / 2 };
+  dctx.globalCompositeOperation = erasing ? "destination-out" : "source-over";
+  dctx.strokeStyle = color;
+  dctx.lineWidth = lineWidth();
+  dctx.lineCap = dctx.lineJoin = "round";
+  dctx.beginPath();
+  dctx.moveTo(mid.x, mid.y);
+  dctx.quadraticCurveTo(pen.x, pen.y, newMid.x, newMid.y);
+  dctx.stroke();
+  dctx.globalCompositeOperation = "source-over";
+  pen = next; mid = newMid;
+}
+
+function flush() { pending.forEach(addPoint); pending = []; }
+
+function stopDrawing() {
+  drawing = false;
+  breakLine();
+  startSince = stopSince = doubtSince = 0;
+}
+
+function showStatus(text) {
+  $("status").textContent = text;
+  document.body.classList.toggle("drawing", drawing);
 }
 
 function handle(p, w, now) {
@@ -126,83 +333,51 @@ function handle(p, w, now) {
 
   if (!p || !w) {
     if (now - lastSeen > LOST_MS) {
-      resetLine(); drawing = false; votes = 0;
-      setStatus("Haath nahi dikh raha");
+      stopDrawing();
+      filter = index = others = null;
+      showStatus("Haath dikhao");
     }
     return;
   }
   lastSeen = now;
 
-  // Ishara samajhna. Beech ki haalat mein purani state bani rehti hai
-  const index = straight(w, 5), middle = straight(w, 9);
-  let want = drawing;
-  if ($("always").checked) want = true;
-  else if (index < 0.7 || middle > 0.92) want = false;
-  else if (index > 0.8 && middle < 0.85) want = true;
+  const i = straight(w, 5);
+  const o = (straight(w, 9) + straight(w, 13) + straight(w, 17)) / 3;
+  index = index === null ? i : index + 0.5 * (i - index);
+  others = others === null ? o : others + 0.5 * (o - others);
+  const pos = smooth({ x: (1 - p[8].x) * draw.width, y: p[8].y * draw.height }, now);
 
-  votes = want === drawing ? 0 : votes + 1;
-  if (votes >= (want ? START_FRAMES : STOP_FRAMES)) {
-    drawing = want; votes = 0; resetLine();
+  if (!drawing) {
+    if (index > 0.75 && others < 0.78) {
+      startSince ||= now;
+      if (now - startSince >= START_MS) {
+        stopDrawing();
+        drawing = true;
+        addPoint(pos);
+      }
+    } else startSince = 0;
+  } else {
+    const stop = index < 0.58 || others > 0.9;
+    const doubt = index < 0.68 || others > 0.86;
+    stopSince = stop ? (stopSince || now) : 0;
+    doubtSince = doubt ? (doubtSince || now) : 0;
+    pending.push(pos);
+    if (stop && now - stopSince >= STOP_MS) stopDrawing();
+    else if (!doubt || (!stop && now - doubtSince > 250)) flush();
   }
 
-  const raw = { x: (1 - p[8].x) * draw.width, y: p[8].y * draw.height };
-
-  if (drawing) {
-    if (!pos) {
-      pos = raw; mid = raw;
-    } else {
-      // Dheere: zyada smooth. Tez: turant ungli ke saath
-      const move = Math.hypot(raw.x - pos.x, raw.y - pos.y) / draw.width;
-      const a = Math.min(1, 0.35 + move * 12);
-      const next = {
-        x: pos.x + (raw.x - pos.x) * a,
-        y: pos.y + (raw.y - pos.y) * a
-      };
-      const newMid = { x: (pos.x + next.x) / 2, y: (pos.y + next.y) / 2 };
-      dctx.strokeStyle = $("color").value;
-      dctx.lineWidth = +$("size").value;
-      dctx.lineCap = dctx.lineJoin = "round";
-      dctx.beginPath();
-      dctx.moveTo(mid.x, mid.y);
-      dctx.quadraticCurveTo(pos.x, pos.y, newMid.x, newMid.y);
-      dctx.stroke();
-      pos = next; mid = newMid;
-    }
-  }
-
-  // Haath ke 21 points dikhana
-  cctx.fillStyle = "rgba(255,255,255,.6)";
-  for (const q of p) {
-    cctx.beginPath();
-    cctx.arc((1 - q.x) * cursor.width, q.y * cursor.height, 3, 0, Math.PI * 2);
-    cctx.fill();
-  }
+  // Cursor: bhara hua = drawing chalu, khali gola = band
   cctx.beginPath();
-  cctx.arc(raw.x, raw.y, 10, 0, Math.PI * 2);
-  cctx.lineWidth = 4;
-  cctx.strokeStyle = drawing ? $("color").value : "#ffffff";
+  cctx.arc(pos.x, pos.y, Math.max(6, lineWidth() / 2), 0, Math.PI * 2);
+  if (drawing && !erasing) { cctx.fillStyle = color; cctx.fill(); }
+  cctx.lineWidth = 2;
+  cctx.strokeStyle = "#ffffff";
   cctx.stroke();
 
-  setStatus(drawing ? "Drawing chalu" : "Ruka hua");
+  showStatus(drawing ? (erasing ? "Mit raha hai" : "Drawing chalu") : "Band: 1 ungli dikhao");
+  $("info").textContent =
+    `Ungli ${index.toFixed(2)} | Baaki ${others.toFixed(2)} | ${fps} FPS (${engine})`;
 }
-
-$("clear").onclick = () => {
-  dctx.clearRect(0, 0, draw.width, draw.height);
-  resetLine();
-};
-
-$("save").onclick = () => {
-  const out = document.createElement("canvas");
-  out.width = draw.width; out.height = draw.height;
-  const o = out.getContext("2d");
-  o.fillStyle = "#10151c";
-  o.fillRect(0, 0, out.width, out.height);
-  o.drawImage(draw, 0, 0);
-  const a = document.createElement("a");
-  a.href = out.toDataURL("image/png");
-  a.download = "air-drawing.png";
-  a.click();
-};
 </script>
 </body>
 </html>
