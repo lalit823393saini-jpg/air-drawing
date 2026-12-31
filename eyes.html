@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aankhon se bolo</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    font: 17px/1.4 system-ui, sans-serif; background: #14201c; color: #f2efe4; }
+  header { display: flex; gap: 14px; align-items: center; }
+  video { width: 120px; border-radius: 12px; transform: scaleX(-1); background: #000; }
+  #status { font-size: 22px; font-weight: 600; margin: 0; }
+  #info { font-size: 14px; opacity: .75; margin: 4px 0 0; }
+  #grid { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  button, input { font: inherit; border-radius: 12px; }
+  button { color: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 3px solid #fff; }
+  button:disabled { opacity: .4; }
+  .tile { position: relative; overflow: hidden; min-height: 90px; padding: 8px; font-size: clamp(17px, 4vw, 32px);
+    font-weight: 600; background: #21322c; border: 4px solid transparent; }
+  .tile.on { border-color: #ffd84d; background: #30463e; }
+  .tile.said { background: #ffd84d; color: #1c1a10; }
+  .tile.alarm { background: #7c2424; }
+  .bar { position: absolute; left: 0; bottom: 0; height: 10px; width: 0; background: #ffd84d; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row button { padding: 10px 14px; background: transparent; border: 1px solid #56665f; }
+  .row #start { background: #ffd84d; color: #1c1a10; border-color: #ffd84d; font-weight: 700; }
+  .row input { flex: 1; min-width: 160px; padding: 10px; border: 1px solid #56665f; background: #21322c; color: inherit; }
+  #cal { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; background: #14201c; padding: 20px; }
+  #arrow { font-size: 110px; line-height: 1.2; }
+  #calText { font-size: 28px; font-weight: 600; }
+</style>
+</head>
+<body>
+  <header>
+    <video id="video" autoplay playsinline muted></video>
+    <div>
+      <p id="status" role="status">Pehle "Shuru karo" dabao</p>
+      <p id="info">Left/right dekho: shabd badlo. Upar dekho: bolo.</p>
+    </div>
+  </header>
+
+  <div id="grid"></div>
+
+  <div class="row">
+    <button id="start">Shuru karo</button>
+    <button id="recal" disabled>Phir se set karo</button>
+    <button id="pause" disabled>Pause</button>
+    <button id="mode">Select: upar dekho</button>
+  </div>
+  <form class="row" id="form">
+    <input id="word" maxlength="60" placeholder="Apna shabd ya vaakya jodo" aria-label="Naya shabd">
+    <button>Jodo</button>
+    <button type="button" id="remove">Aakhri hatao</button>
+  </form>
+
+  <div id="cal" hidden><div id="arrow"></div><div id="calText"></div></div>
+
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+// ===== Setting =====
+const LIMIT = 0.6;       // kam = halki nazar par bhi chalega
+const MOVE_MS = 300;     // itni der dekhne par shabd badlega
+const REPEAT_MS = 900;   // dekhte rehne par agla shabd
+const SELECT_MS = 1000;  // itni der mein select
+const BLINK_MS = 180;    // isse chhoti palak ignore
+
+// [screen par, phone kya bolega, alarm?]
+const WORDS = [
+  ["💧 Paani", "मुझे पानी चाहिए"],
+  ["🍽️ Khana", "मुझे भूख लगी है"],
+  ["🤕 Dard", "मुझे दर्द हो रहा है"],
+  ["✅ Haan", "हाँ"],
+  ["🚨 Madad", "मदद कीजिए, जल्दी आइए", true],
+  ["❌ Nahi", "नहीं"],
+  ["🚻 Toilet", "मुझे टॉयलेट जाना है"],
+  ["🛏️ Aaram", "मुझे आराम करना है"],
+  ["🥶 Thand", "मुझे ठंड लग रही है"]
+];
+
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const video = $("video");
+let mine = [];
+try { mine = JSON.parse(localStorage.getItem("eyeWords")) || []; } catch {}
+
+let face, audio, lastTime = -1, gaze = null, samples = null, cal = null;
+let calibrating = false, paused = false, useBlink = false;
+let tiles = [], active = 0;
+let dir = "", since = 0, nextMove = 0, done = false, candidate = "", candidateSince = 0;
+
+// ===== Shabdon ka board =====
+const allWords = () => [...WORDS, ...mine.map(w => [w, w])];
+
+function render() {
+  tiles = allWords().map(([label, , alarm], n) => {
+    const b = document.createElement("button");
+    b.className = "tile" + (alarm ? " alarm" : "");
+    b.textContent = label;
+    const bar = document.createElement("span");
+    bar.className = "bar";
+    b.append(bar);
+    b.onclick = () => { setActive(n); say(n); };
+    return b;
+  });
+  $("grid").replaceChildren(...tiles);
+  setActive(Math.min(active, tiles.length - 1));
+}
+function setActive(n) {
+  active = (n + tiles.length) % tiles.length;
+  tiles.forEach((t, i) => t.classList.toggle("on", i === active));
+  tiles[active].scrollIntoView({ block: "nearest" });
+}
+function setBar(v) {
+  tiles.forEach((t, i) =>
+    t.lastChild.style.width = (i === active ? Math.min(v, 1) * 100 : 0) + "%");
+}
+function saveMine() {
+  try { localStorage.setItem("eyeWords", JSON.stringify(mine)); } catch {}
+  render();
+}
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const w = $("word").value.trim();
+  if (w) { mine.push(w); $("word").value = ""; saveMine(); }
+};
+$("remove").onclick = () => { mine.pop(); saveMine(); };
+
+// ===== Awaaz =====
+function speak(text) {
+  if (!("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "hi-IN";
+  const v = speechSynthesis.getVoices().find(v => v.lang.startsWith("hi"));
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+function beep(freq, at = 0, len = 0.07, vol = 0.08) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  const t = audio.currentTime + at;
+  o.frequency.value = freq;
+  g.gain.value = vol;
+  o.connect(g).connect(audio.destination);
+  o.start(t);
+  o.stop(t + len);
+}
+function say(n) {
+  const [label, text, alarm] = allWords()[n], tile = tiles[n];
+  if (alarm) for (let k = 0; k < 6; k++) beep(k % 2 ? 700 : 1000, k * 0.25, 0.22, 0.4);
+  setTimeout(() => speak(text), alarm ? 1500 : 0);
+  tile.classList.add("said");
+  setTimeout(() => tile.classList.remove("said"), 1500);
+  $("status").textContent = label;
+}
+
+// ===== Camera aur model =====
+function createFace(files, delegate) {
+  return FaceLandmarker.createFromOptions(files, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+      delegate
+    },
+    runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true
+  });
+}
+$("start").onclick = async () => {
+  $("start").disabled = true;
+  try {
+    audio ||= new AudioContext();
+    audio.resume();
+    speak("शुरू कर रहे हैं");
+    $("status").textContent = "Load ho raha hai...";
+    video.srcObject = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    await video.play();
+    const files = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    try { face = await createFace(files, "GPU"); }
+    catch { face = await createFace(files, "CPU"); }
+    $("start").hidden = true;
+    $("recal").disabled = $("pause").disabled = false;
+    loop();
+    calibrate();
+  } catch (e) {
+    $("status").textContent = e.name === "NotAllowedError"
+      ? "Browser settings mein camera Allow karo" : "Error: " + e.message;
+    $("start").disabled = false;
+  }
+};
+
+function loop() {
+  if (video.currentTime !== lastTime) {
+    lastTime = video.currentTime;
+    const now = performance.now();
+    read(face.detectForVideo(video, now).faceBlendshapes?.[0]?.categories);
+    if (cal && !calibrating && !paused) control(now);
+  }
+  requestAnimationFrame(loop);
+}
+
+function read(shapes) {
+  if (!shapes) { gaze = null; return; }
+  const s = {};
+  shapes.forEach(c => s[c.categoryName] = c.score);
+  const h = (s.eyeLookOutRight + s.eyeLookInLeft - s.eyeLookOutLeft - s.eyeLookInRight) / 2;
+  const v = (s.eyeLookUpLeft + s.eyeLookUpRight - s.eyeLookDownLeft - s.eyeLookDownRight) / 2;
+  const blink = (s.eyeBlinkLeft + s.eyeBlinkRight) / 2;
+  const old = gaze || { h, v };
+  // Palak band ho to nazar ka purana andaza rakho
+  gaze = blink > 0.5 ? { ...old, blink }
+    : { h: old.h + 0.4 * (h - old.h), v: old.v + 0.4 * (v - old.v), blink };
+  if (samples && blink < 0.5) samples.push({ h, v });
+}
+
+// ===== Har insaan ki aankhon ke hisaab se set karna =====
+const median = a => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+
+async function calibrate() {
+  if (calibrating) return;
+  calibrating = true;
+  $("cal").hidden = false;
+  const steps = [
+    ["c", "⏺", "Seedha beech mein dekho", "सीधा बीच में देखिए"],
+    ["l", "⬅️", "Sar mat hilao, LEFT dekho", "बाईं तरफ़ देखिए"],
+    ["r", "➡️", "Sar mat hilao, RIGHT dekho", "दाईं तरफ़ देखिए"],
+    ["u", "⬆️", "Sar mat hilao, UPAR dekho", "ऊपर देखिए"]
+  ];
+  const got = {};
+  let error = "";
+  for (const [key, arrow, text, voice] of steps) {
+    $("arrow").textContent = arrow;
+    $("calText").textContent = text;
+    speak(voice);
+    await wait(2000);
+    samples = [];
+    await wait(1500);
+    const s = samples;
+    samples = null;
+    beep(900);
+    if (s.length < 8) { error = "Chehra theek se nahi dikha"; break; }
+    got[key] = { h: median(s.map(x => x.h)), v: median(s.map(x => x.v)) };
+  }
+  $("cal").hidden = true;
+  calibrating = false;
+  dir = candidate = "";
+
+  if (!error) {
+    const l = got.l.h - got.c.h, r = got.r.h - got.c.h;
+    if (l * r >= 0 || Math.min(Math.abs(l), Math.abs(r)) < 0.08)
+      error = "Left/right ka fark nahi mila";
+  }
+  if (error) {
+    cal = null;
+    $("status").textContent = error + '. "Phir se set karo" dabao.';
+    return;
+  }
+  cal = got;
+  if (got.u.v - got.c.v < 0.08) {
+    setMode(true);
+    $("info").textContent = "Upar dekhna pakka nahi pakda gaya, isliye aankh band karke select hoga.";
+  }
+  $("status").textContent = "Taiyaar!";
+  speak("तैयार है");
+}
+$("recal").onclick = calibrate;
+
+function setMode(blink) {
+  useBlink = blink;
+  $("mode").textContent = "Select: " + (blink ? "aankh band rakho" : "upar dekho");
+  $("info").textContent = "Left/right dekho: shabd badlo. " +
+    (blink ? "1 second aankh band rakho: bolo." : "Upar dekho: bolo.");
+}
+$("mode").onclick = () => setMode(!useBlink);
+$("pause").onclick = () => {
+  paused = !paused;
+  dir = candidate = "";
+  setBar(0);
+  $("pause").textContent = paused ? "Chalu karo" : "Pause";
+  $("status").textContent = paused ? "Ruka hua" : "Taiyaar!";
+};
+
+// ===== Nazar se control =====
+function direction() {
+  if (gaze.blink > 0.55) return useBlink ? "select" : "";
+  const c = cal.c;
+  const options = [
+    ["left", (gaze.h - c.h) / (cal.l.h - c.h)],
+    ["right", (gaze.h - c.h) / (cal.r.h - c.h)]
+  ];
+  if (!useBlink) options.push(["select", (gaze.v - c.v) / Math.max(cal.u.v - c.v, 0.08)]);
+  options.sort((a, b) => b[1] - a[1]);
+  return options[0][1] > LIMIT ? options[0][0] : "";
+}
+
+function control(now) {
+  if (!gaze) {
+    dir = candidate = "";
+    setBar(0);
+    $("status").textContent = "Chehra nahi dikh raha";
+    return;
+  }
+  if ($("status").textContent === "Chehra nahi dikh raha")
+    $("status").textContent = "Taiyaar!";
+
+  // Naya ishara tabhi maano jab wo thodi der tike
+  const d = direction();
+  if (d !== candidate) { candidate = d; candidateSince = now; }
+  if (candidate !== dir && now - candidateSince >= BLINK_MS) {
+    dir = candidate;
+    since = candidateSince;
+    nextMove = since + MOVE_MS;
+    done = false;
+    setBar(0);
+  }
+
+  if ((dir === "left" || dir === "right") && now >= nextMove) {
+    setActive(active + (dir === "right" ? 1 : -1));
+    beep(500);
+    nextMove = now + REPEAT_MS;
+  }
+  if (dir === "select" && !done) {
+    setBar((now - since) / SELECT_MS);
+    if (now - since >= SELECT_MS) {
+      done = true;
+      setBar(0);
+      beep(1000);
+      say(active);
+    }
+  }
+}
+
+render();
+</script>
+</body>
+</html>
