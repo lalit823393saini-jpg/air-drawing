@@ -27,6 +27,7 @@
   <input type="range" id="size" min="2" max="30" value="8" aria-label="Motai">
   <button id="clear">Saaf karo</button>
   <button id="save">Photo save</button>
+  <p><label><input type="checkbox" id="always"> Easy mode: haath dikhte hi draw karo</label></p>
 
 <script type="module">
 import { HandLandmarker, FilesetResolver } from
@@ -35,14 +36,40 @@ import { HandLandmarker, FilesetResolver } from
 const $ = id => document.getElementById(id);
 const video = $("video"), draw = $("draw"), cursor = $("cursor");
 const dctx = draw.getContext("2d"), cctx = cursor.getContext("2d");
-let hands, last = null, lastTime = -1;
+
+const LOST_MS = 300;    // itni der haath gayab ho to bhi line nahi tootegi
+const START_FRAMES = 2; // drawing shuru hone ke liye
+const STOP_FRAMES = 4;  // drawing rukne ke liye
+
+let hands, engine = "GPU", lastTime = -1;
+let pos = null, mid = null, lastSeen = 0;
+let drawing = false, votes = 0;
+let fps = 0, fpsCount = 0, fpsStart = performance.now();
+
+async function createHands(files, delegate) {
+  return HandLandmarker.createFromOptions(files, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate
+    },
+    runningMode: "VIDEO",
+    numHands: 1,
+    minHandDetectionConfidence: 0.4,
+    minHandPresenceConfidence: 0.4,
+    minTrackingConfidence: 0.4
+  });
+}
 
 $("start").onclick = async () => {
   $("start").disabled = true;
   try {
     $("status").textContent = "Load ho raha hai...";
     video.srcObject = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: 1280, height: 720 }
+      video: {
+        facingMode: "user",
+        width: { ideal: 640 }, height: { ideal: 480 },
+        frameRate: { ideal: 60 }
+      }
     });
     await video.play();
     draw.width = cursor.width = video.videoWidth;
@@ -50,13 +77,12 @@ $("start").onclick = async () => {
 
     const files = await FilesetResolver.forVisionTasks(
       "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
-    hands = await HandLandmarker.createFromOptions(files, {
-      baseOptions: {
-        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
-      },
-      runningMode: "VIDEO", numHands: 1
-    });
-    $("status").textContent = "Taiyaar! Ek ungli dikhao.";
+    try {
+      hands = await createHands(files, "GPU");
+    } catch {
+      engine = "CPU";
+      hands = await createHands(files, "CPU");
+    }
     loop();
   } catch (e) {
     $("status").textContent = "Error: " + e.message;
@@ -67,53 +93,103 @@ $("start").onclick = async () => {
 function loop() {
   if (video.currentTime !== lastTime) {
     lastTime = video.currentTime;
-    const result = hands.detectForVideo(video, performance.now());
-    handle(result.landmarks[0]);
+    const now = performance.now();
+    const r = hands.detectForVideo(video, now);
+    handle(r.landmarks[0], r.worldLandmarks[0], now);
+
+    fpsCount++;
+    if (now - fpsStart > 1000) {
+      fps = Math.round(fpsCount * 1000 / (now - fpsStart));
+      fpsCount = 0; fpsStart = now;
+    }
   }
   requestAnimationFrame(loop);
 }
 
-function handle(p) {
+const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+// 1 = ungli bilkul seedhi, kam = mudi hui (3D mein, isliye angle se fark kam)
+function straight(w, base) {
+  const path = d3(w[base], w[base + 1]) + d3(w[base + 1], w[base + 2]) +
+               d3(w[base + 2], w[base + 3]);
+  return d3(w[base], w[base + 3]) / path;
+}
+
+function resetLine() { pos = null; mid = null; }
+
+function setStatus(text) {
+  $("status").textContent = `${text} | ${fps} FPS (${engine})`;
+}
+
+function handle(p, w, now) {
   cctx.clearRect(0, 0, cursor.width, cursor.height);
-  if (!p) { last = null; return; }
 
-  // Ungli seedhi hai agar nok, beech ke jod se zyada door hai kalai se
-  const far = i => Math.hypot(
-    (p[i].x - p[0].x) * draw.width, (p[i].y - p[0].y) * draw.height);
-  const indexUp = far(8) > far(6);
-  const middleUp = far(12) > far(10);
-  const drawing = indexUp && !middleUp;
-
-  // Mirror video ke hisaab se x ulta
-  let x = (1 - p[8].x) * draw.width, y = p[8].y * draw.height;
-
-  if (drawing) {
-    if (last) {
-      // Smoothing: haath ka kaanpna kam karta hai
-      x = last.x + (x - last.x) * 0.5;
-      y = last.y + (y - last.y) * 0.5;
-      dctx.strokeStyle = $("color").value;
-      dctx.lineWidth = +$("size").value;
-      dctx.lineCap = "round";
-      dctx.beginPath();
-      dctx.moveTo(last.x, last.y);
-      dctx.lineTo(x, y);
-      dctx.stroke();
+  if (!p || !w) {
+    if (now - lastSeen > LOST_MS) {
+      resetLine(); drawing = false; votes = 0;
+      setStatus("Haath nahi dikh raha");
     }
-    last = { x, y };
-  } else {
-    last = null;
+    return;
+  }
+  lastSeen = now;
+
+  // Ishara samajhna. Beech ki haalat mein purani state bani rehti hai
+  const index = straight(w, 5), middle = straight(w, 9);
+  let want = drawing;
+  if ($("always").checked) want = true;
+  else if (index < 0.7 || middle > 0.92) want = false;
+  else if (index > 0.8 && middle < 0.85) want = true;
+
+  votes = want === drawing ? 0 : votes + 1;
+  if (votes >= (want ? START_FRAMES : STOP_FRAMES)) {
+    drawing = want; votes = 0; resetLine();
   }
 
+  const raw = { x: (1 - p[8].x) * draw.width, y: p[8].y * draw.height };
+
+  if (drawing) {
+    if (!pos) {
+      pos = raw; mid = raw;
+    } else {
+      // Dheere: zyada smooth. Tez: turant ungli ke saath
+      const move = Math.hypot(raw.x - pos.x, raw.y - pos.y) / draw.width;
+      const a = Math.min(1, 0.35 + move * 12);
+      const next = {
+        x: pos.x + (raw.x - pos.x) * a,
+        y: pos.y + (raw.y - pos.y) * a
+      };
+      const newMid = { x: (pos.x + next.x) / 2, y: (pos.y + next.y) / 2 };
+      dctx.strokeStyle = $("color").value;
+      dctx.lineWidth = +$("size").value;
+      dctx.lineCap = dctx.lineJoin = "round";
+      dctx.beginPath();
+      dctx.moveTo(mid.x, mid.y);
+      dctx.quadraticCurveTo(pos.x, pos.y, newMid.x, newMid.y);
+      dctx.stroke();
+      pos = next; mid = newMid;
+    }
+  }
+
+  // Haath ke 21 points dikhana
+  cctx.fillStyle = "rgba(255,255,255,.6)";
+  for (const q of p) {
+    cctx.beginPath();
+    cctx.arc((1 - q.x) * cursor.width, q.y * cursor.height, 3, 0, Math.PI * 2);
+    cctx.fill();
+  }
   cctx.beginPath();
-  cctx.arc(x, y, 12, 0, Math.PI * 2);
+  cctx.arc(raw.x, raw.y, 10, 0, Math.PI * 2);
   cctx.lineWidth = 4;
   cctx.strokeStyle = drawing ? $("color").value : "#ffffff";
   cctx.stroke();
-  $("status").textContent = drawing ? "Drawing chalu" : "Ruka hua";
+
+  setStatus(drawing ? "Drawing chalu" : "Ruka hua");
 }
 
-$("clear").onclick = () => dctx.clearRect(0, 0, draw.width, draw.height);
+$("clear").onclick = () => {
+  dctx.clearRect(0, 0, draw.width, draw.height);
+  resetLine();
+};
 
 $("save").onclick = () => {
   const out = document.createElement("canvas");
